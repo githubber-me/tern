@@ -790,6 +790,11 @@ impl Screen {
 		let (cols, rows) = (usize::from(cols.max(1)), usize::from(rows.max(1)));
 		let clipboard = Clipboard::new(config.clipboard);
 		let surfaces = Surfaces::new(config.surfaces, config.surface_budget);
+		let graphics = || {
+			let mut graphics = Graphics::new();
+			graphics.set_local_media(config.local_media);
+			graphics
+		};
 		Self {
 			parser: Parser::new(),
 			cols,
@@ -882,8 +887,8 @@ impl Screen {
 				tmux: dcs::TmuxState::default(),
 			},
 			gfx: GraphicsState {
-				main:        Graphics::new(),
-				alt:         Graphics::new(),
+				main:        graphics(),
+				alt:         graphics(),
 				rows:        vec![false; rows],
 				cell_px:     CellSize::default(),
 				alt_active:  false,
