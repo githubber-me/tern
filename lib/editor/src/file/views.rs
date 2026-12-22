@@ -796,19 +796,7 @@ impl FileView {
 		self.prefs = None;
 		self.table = false;
 		self.kind = kind;
-		// Pause active audio/video when switching away (e.g. to Hex).
-		if self.mode == Mode::Audio
-			&& mode != Mode::Audio
-			&& let Some(audio) = self.views.audio.and_then(|h| h.get(ui))
-		{
-			audio.pause();
-		}
-		if self.mode == Mode::Video
-			&& mode != Mode::Video
-			&& let Some(video) = self.views.video.and_then(|h| h.get(ui))
-		{
-			video.pause();
-		}
+		self.pause_leaving(ui, mode);
 		self.mode = mode;
 		self.rendered = rendered;
 		self.apply_chrome(ui);
@@ -1050,21 +1038,29 @@ impl FileView {
 		}
 		tracing::debug!(?kind, ?mode, "file kind changed");
 		self.kind = kind;
-		// Pause active audio/video when switching away (e.g. to Hex).
-		if self.mode == Mode::Audio
-			&& mode != Mode::Audio
-			&& let Some(audio) = self.views.audio.and_then(|h| h.get(ui))
-		{
-			audio.pause();
-		}
-		if self.mode == Mode::Video
-			&& mode != Mode::Video
-			&& let Some(video) = self.views.video.and_then(|h| h.get(ui))
-		{
-			video.pause();
-		}
+		self.pause_leaving(ui, mode);
 		self.mode = mode;
 		self.apply_chrome(ui);
+	}
+
+	/// Pauses the player shown when `mode` leaves it (e.g. for Hex).
+	fn pause_leaving(&self, ui: &mut UiDocument, mode: Mode) {
+		if self.mode == mode {
+			return;
+		}
+		match self.mode {
+			Mode::Audio => {
+				if let Some(audio) = self.views.audio.and_then(|h| h.get(ui)) {
+					audio.pause();
+				}
+			},
+			Mode::Video => {
+				if let Some(video) = self.views.video.and_then(|h| h.get(ui)) {
+					video.pause();
+				}
+			},
+			_ => {},
+		}
 	}
 
 	/// Shows the file in `mode` (the host calls it after
@@ -1100,19 +1096,7 @@ impl FileView {
 		// A finger's keyboard is the user's to raise: the new view takes it
 		// only if the old one had it.
 		let takes_keys = !self.touch.on || self.editing(ui);
-		// Pause active audio/video when switching away (e.g. to Hex).
-		if self.mode == Mode::Audio
-			&& mode != Mode::Audio
-			&& let Some(audio) = self.views.audio.and_then(|h| h.get(ui))
-		{
-			audio.pause();
-		}
-		if self.mode == Mode::Video
-			&& mode != Mode::Video
-			&& let Some(video) = self.views.video.and_then(|h| h.get(ui))
-		{
-			video.pause();
-		}
+		self.pause_leaving(ui, mode);
 		self.mode = mode;
 		self.apply_chrome(ui);
 		self.sync_views(ui);
