@@ -331,6 +331,9 @@ impl FileView {
 			if self.mode == Mode::Document && self.fed.doc_seen != Some(doc.version) {
 				self.show_document_text(ui, doc);
 			}
+			if self.mode == Mode::Replay && self.fed.replay_seen != Some(doc.version) {
+				more |= self.show_replay_text(ui, doc);
+			}
 			self.tick_data(ui, Some(doc));
 		} else {
 			self.tick_data(ui, None);
@@ -377,6 +380,9 @@ impl FileView {
 		}
 		if let Some(video) = self.views.video.filter(|_| self.mode == Mode::Video) {
 			more |= video.tick(ui, now);
+		}
+		if let Some(replay) = self.views.replay.filter(|_| self.mode == Mode::Replay) {
+			more |= replay.tick(ui);
 		}
 		more |= self.tick_facts(ui);
 		self.sync_external(ui);
@@ -427,6 +433,9 @@ impl FileView {
 		if let Some(slides) = self.views.slides.filter(|_| self.mode == Mode::Slides) {
 			slides.with(ui, |ui, s| s.fit(ui));
 		}
+		if let Some(replay) = self.views.replay.filter(|_| self.mode == Mode::Replay) {
+			replay.with(ui, |ui, r| r.fit(ui));
+		}
 		self.fit_bar(ui);
 	}
 
@@ -450,8 +459,9 @@ impl FileView {
 			self.waker = policy_waker(ui, self.root);
 		}
 		let mut spec = chrome(self.kind, self.mode, self.rendered);
-		if matches!(self.kind, Kind::Model | Kind::Markup) && self.fed.binary {
-			// A binary model or compressed markup file has no text buffer to show.
+		if matches!(self.kind, Kind::Model | Kind::Markup | Kind::Recording) && self.fed.binary {
+			// A binary model or a compressed markup file or recording has no text
+			// buffer to show.
 			spec.modes = &[];
 		}
 		if self.touch.on

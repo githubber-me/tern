@@ -660,17 +660,18 @@ impl PanePace {
 	}
 }
 
-/// Shared terminal presentation settings for ordinary draws and catch-up.
+/// Shared terminal presentation settings for ordinary draws and catch-up,
+/// and for recordings ([`super::surface::replayed`]).
 #[derive(Clone, Copy)]
-struct GridStyle {
-	options:     Options,
-	font:        u16,
+pub(super) struct GridStyle {
+	pub options: Options,
+	pub font:    u16,
 	touch:       bool,
 	tmux_status: bool,
 }
 
 impl GridStyle {
-	fn of(settings: &Settings, touch: bool) -> Self {
+	pub fn of(settings: &Settings, touch: bool) -> Self {
 		Self {
 			options: Options {
 				padding: Vec2::from(settings.padding()),
@@ -909,7 +910,7 @@ pub struct Stage {
 	/// When the next warm-up may start (document ms).
 	warm_at:            f64,
 	/// The font settings the faces were last set from ([`sync_face`]).
-	face:               Option<Faces>,
+	face:               Option<std::rc::Rc<Faces>>,
 	/// The tab and pane focused at the last sync ([`hand_off_focus`]).
 	focus:              Option<(u64, u64)>,
 	/// Counts focus handoffs, so a finished one leaves a newer one's classes.
@@ -1035,6 +1036,11 @@ impl Stage {
 			}
 			self.mounted.retain(|id| self.pane_index.contains_key(&id));
 		}
+	}
+
+	/// The font settings the stage's grids show, for those outside it.
+	pub(super) fn face(&self) -> Option<std::rc::Rc<Faces>> {
+		self.face.clone()
 	}
 
 	/// Pane `id`'s terminal grid handle, or tmux pane mirror `id`'s overlay
@@ -1363,7 +1369,8 @@ fn resized(app: &mut Tern, size: stencil_ui::gfx::Size) {
 /// The font settings [`sync_face`] applies: Font and its bold, italic and
 /// bold italic variants (in [`FontStyle::ALL`] order), Font weight, Thicken
 /// text, UI font and Code font.
-struct Faces {
+#[derive(PartialEq, Eq)]
+pub(super) struct Faces {
 	grid:           [String; 4],
 	weight:         u16,
 	thicken:        Option<u8>,
@@ -1471,7 +1478,7 @@ fn sync_face(app: &mut Tern) {
 	} else {
 		style.clear_var("--code-font");
 	}
-	app.stage.face = Some(faces);
+	app.stage.face = Some(std::rc::Rc::new(faces));
 	// The host's faces for what the tab's fonts lack follow the settings.
 	#[cfg(wasm)]
 	crate::web::fonts::follow_settings(app);
@@ -2395,6 +2402,7 @@ fn sync(app: &mut Tern, change: Change) {
 	let heading = std::mem::take(&mut app.stage.heading);
 	sync_face(app);
 	if full {
+		super::recording::provide(app);
 		balance(app);
 		app.session.fit(floor(app));
 		// The headers' git parts: read the directories now on screen.

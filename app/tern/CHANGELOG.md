@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Terminal recordings**: `.cast` (asciinema) and `.ompcast` files play in a file block: go to any moment, change the speed, skip idle time and copy the text
+
 ### Fixed
 
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it

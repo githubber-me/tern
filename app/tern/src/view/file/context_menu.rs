@@ -168,26 +168,30 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 				"cmd+a",
 				C::SelectAll,
 			));
-			// The code's: the symbol under the press, then the view's.
-			let mut code = lsp::symbol_actions(app, id, x, y);
-			if !*read_only && code_handle(app, id).is_some() {
-				code.push(item(Command::InlineAiEdit));
-			}
-			if *selection {
-				code.push(edit(
-					&stencil_i18n::tr!("files_carly.file_context_menu.use_selection_for_find"),
-					Icon::Search,
-					"cmd+e",
-					C::FindSelection,
-				));
-				if send::snippet(app, id).is_some() {
-					code.push(item(Command::SendSelectionToAgent));
+			// The code's: the symbol under the press, then the view's. A
+			// recording's screen has no lines to go to and nothing to find in.
+			let mut code = Vec::new();
+			if mode != Some(Mode::Replay) {
+				code = lsp::symbol_actions(app, id, x, y);
+				if !*read_only && code_handle(app, id).is_some() {
+					code.push(item(Command::InlineAiEdit));
 				}
-			}
-			if is_block {
-				code.push(item(Command::GoToLine));
-				if mode.is_some_and(Mode::is_code) {
-					code.push(item(Command::ToggleGitBlameGutter));
+				if *selection {
+					code.push(edit(
+						&stencil_i18n::tr!("files_carly.file_context_menu.use_selection_for_find"),
+						Icon::Search,
+						"cmd+e",
+						C::FindSelection,
+					));
+					if send::snippet(app, id).is_some() {
+						code.push(item(Command::SendSelectionToAgent));
+					}
+				}
+				if is_block {
+					code.push(item(Command::GoToLine));
+					if mode.is_some_and(Mode::is_code) {
+						code.push(item(Command::ToggleGitBlameGutter));
+					}
 				}
 			}
 			// Without a selection, Send to Agent sends the file.

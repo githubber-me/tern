@@ -1,7 +1,9 @@
 //! Native GPU audio and video players (`AudioView`, `VideoView`) backed by
-//! `stencil-av`.
+//! `stencil-av`, and the terminal recording player (`ReplayView`) backed by
+//! `stencil-cast`.
 
 mod audio;
+mod replay;
 mod video;
 
 use std::{cell::RefCell, path::Path, rc::Rc};
@@ -17,6 +19,7 @@ use stencil_ui::{
 
 pub use self::{
 	audio::{AudioHandle, AudioView},
+	replay::{ReplayHandle, ReplayView},
 	video::{Handoff, VideoHandle, VideoView, copy_video_frame},
 };
 
