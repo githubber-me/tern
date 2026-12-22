@@ -1403,14 +1403,36 @@ impl Faces {
 				.zip(&self.grid)
 				.all(|(style, grid)| grid == style.typed(s))
 	}
+
+	/// Sets the grid face on `root`, for the grids in it: `--tv-font` (the
+	/// Font setting's families, then the built-in ones), the bold, italic and
+	/// bold italic fonts' families (`--tv-font-bold` and so on, which the grid
+	/// tries ahead of `--tv-font`; unset while empty), weight (`--tv-weight`)
+	/// and thickening (`--tv-thicken`, unset while off).
+	pub fn dress(&self, ui: &mut stencil_ui::Document, root: NodeId) {
+		let mut style = ui.style(root);
+		for (face, typed) in FontStyle::ALL.into_iter().zip(&self.grid) {
+			let css = match face {
+				FontStyle::Regular => profile::font_family(typed),
+				_ => quoted_families(typed),
+			};
+			if css.is_empty() {
+				style.clear_var(face.var());
+			} else {
+				style.var(face.var(), &css);
+			}
+		}
+		style.var("--tv-weight", u32::from(self.weight));
+		if let Some(strength) = self.thicken {
+			style.var("--tv-thicken", u32::from(strength));
+		} else {
+			style.clear_var("--tv-thicken");
+		}
+	}
 }
 
-/// Sets the grid face (`--tv-font`: the Font setting's families, then the
-/// built-in ones), the bold, italic and bold italic fonts' families
-/// (`--tv-font-bold` and so on, which the grid tries ahead of `--tv-font`;
-/// unset while empty), weight (`--tv-weight`) and thickening
-/// (`--tv-thicken`, unset while off) on the stage, the tab overview and the
-/// parked panes' hand, and the interface's faces
+/// Sets the grid face ([`Faces::dress`]) on the stage, the tab overview and
+/// the parked panes' hand, and the interface's faces
 /// (`--sans`, the UI font; `--mono`, the Code font, else the built-in
 /// face) on the document, with
 /// `--code-font` ahead of `--tv-font` in embedded code views. File editors
@@ -1421,27 +1443,10 @@ fn sync_face(app: &mut Tern) {
 		return;
 	}
 	let faces = Faces::of(s);
-	let css = FontStyle::ALL.map(|face| match face {
-		FontStyle::Regular => profile::font_family(face.typed(s)),
-		_ => quoted_families(face.typed(s)),
-	});
 	let mono = profile::font_list(&faces.code, profile::MONO_FAMILY);
 	let sans = profile::font_list(&faces.ui, profile::SANS_FAMILY);
 	for root in [app.stage.root, app.peek.root(), app.park.root()] {
-		let mut style = app.ui.style(root);
-		for (face, css) in FontStyle::ALL.into_iter().zip(&css) {
-			if css.is_empty() {
-				style.clear_var(face.var());
-			} else {
-				style.var(face.var(), css);
-			}
-		}
-		style.var("--tv-weight", u32::from(faces.weight));
-		if let Some(strength) = faces.thicken {
-			style.var("--tv-thicken", u32::from(strength));
-		} else {
-			style.clear_var("--tv-thicken");
-		}
+		faces.dress(&mut app.ui, root);
 	}
 	let named = !quoted_families(&faces.code).is_empty();
 	let html = app.ui.root();
