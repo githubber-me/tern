@@ -24,6 +24,8 @@ struct Told {
 	terminal: RefCell<Option<Rc<RefCell<Terminal>>>>,
 	/// How many of its views were mounted and not taken away again.
 	mounted:  Cell<usize>,
+	/// How often a view was told that its terminal shows another screen.
+	replaced: Cell<usize>,
 	/// The commands run on them.
 	commands: RefCell<Vec<EditCommand>>,
 }
@@ -41,7 +43,9 @@ impl ReplayScreen for Stand {
 		Theme::default()
 	}
 
-	fn tick(&mut self, _doc: &mut Document, _step: Step) -> bool {
+	fn tick(&mut self, _doc: &mut Document, step: Step) -> bool {
+		let replaced = usize::from(step.replaced);
+		self.told.replaced.update(|told| told + replaced);
 		false
 	}
 
@@ -213,10 +217,16 @@ impl App {
 		}
 	}
 
+	/// The terminal its host shows.
+	fn terminal(&self) -> Rc<RefCell<Terminal>> {
+		let terminal = self.told.terminal.borrow();
+		Rc::clone(terminal.as_ref().expect("a screen"))
+	}
+
 	/// The text on the terminal, a line for each of its lines.
 	fn text(&self) -> String {
-		let terminal = self.told.terminal.borrow();
-		let terminal = terminal.as_ref().expect("a screen").borrow();
+		let terminal = self.terminal();
+		let terminal = terminal.borrow();
 		terminal.screen().scrollback_text().trim_end().to_owned()
 	}
 
@@ -301,6 +311,13 @@ fn clip(events: &[(u32, char, &str)]) -> Vec<u8> {
 		writeln!(file, "[{}, \"{code}\", {data:?}]", f64::from(ms) / 1000.0).expect("writes");
 	}
 	file.into_bytes()
+}
+
+/// The recording in `file` open as text.
+fn opened(file: &[u8]) -> Rc<RefCell<Option<Text>>> {
+	let text = Rope::from(str::from_utf8(file).expect("text"));
+	let meta = FileMeta::new("demo.cast", Kind::Recording, 0, encoding::Meta::default(), false);
+	Rc::new(RefCell::new(Some(Text::new(text, meta, &Wake::Noop))))
 }
 
 /// Two lines, half a minute of nothing, then two more.
@@ -656,11 +673,128 @@ fn a_file_read_again_keeps_the_moment() {
 	app.show(&longer);
 	assert_eq!(app.says(|view| view.total), "/ 01:00");
 	assert_eq!((app.text().as_str(), app.plays()), ("one\ntwo", true));
-	assert_eq!(app.told.mounted.get(), 1, "the last screen went");
-	// A shorter one ends at its end.
+	// A shorter one ends at its end, on a screen of its own.
+	let terminal = app.terminal();
 	app.show(&clip(&[(0, 'o', "one"), (500, 'o', "\r\nend")]));
 	app.run(0.0);
 	assert_eq!((app.text().as_str(), app.plays()), ("one\nend", false));
+	assert!(!Rc::ptr_eq(&app.terminal(), &terminal));
+	assert_eq!(app.told.mounted.get(), 1, "the last screen went");
+}
+
+#[test]
+fn a_recording_that_grows_keeps_its_screen() {
+	let mut app = App::of(&quiet());
+	app.with(|doc, view| view.focus(doc));
+	assert_eq!(app.key(Key::Char('.')), "00:01");
+	let (x, y) = app.on_track(0.25);
+	app.point(x, y);
+	assert_eq!(app.says(|view| view.tip_time), "00:10");
+	let (terminal, replaced) = (app.terminal(), app.told.replaced.get());
+
+	let mut longer = quiet();
+	longer.extend_from_slice(b"[60, \"o\", \"five\"]\n");
+	app.show(&longer);
+	assert_eq!(app.says(|view| view.total), "/ 01:00");
+	assert_eq!(app.says(|view| view.tip_time), "00:15", "the pointer is on another moment");
+	assert_eq!(app.text(), "one\ntwo");
+	assert!(Rc::ptr_eq(&app.terminal(), &terminal), "what is selected there stays");
+	assert_eq!(app.told.replaced.get(), replaced, "and what it is scrolled to");
+	assert_eq!(app.key(Key::End), "01:00");
+	assert_eq!(app.text(), "one\ntwo\nthree\nfourfive");
+}
+
+#[test]
+fn the_label_stays_with_the_pointer_as_a_recording_grows() {
+	let mut file = quiet();
+	let mut app = App::of(&file);
+	// On a mark, which moves away from there by little each time.
+	let (x, y) = app.on_track(31.0 / 40.0);
+	app.point(x, y);
+	for fifth in 201..=250 {
+		let event = format!("[{}, \"o\", \"+\"]\n", f64::from(fifth) / 5.0);
+		file.extend_from_slice(event.as_bytes());
+		app.show(&file);
+	}
+	assert_eq!(app.says(|view| view.tip_time), "00:38");
+}
+
+#[test]
+fn a_held_knob_keeps_the_timeline_as_it_is() {
+	let mut app = App::of(&quiet());
+	let (x, y) = app.on_track(0.5);
+	app.point(x, y);
+	app.button(true, x, y);
+	let mut longer = quiet();
+	longer.extend_from_slice(b"[60, \"o\", \"five\"]\n");
+	let (woken, read) = flume::bounded(1);
+	app.with(|_, view| {
+		view.waker = Wake::Channel(woken);
+		view.show(&Arc::from(longer));
+	});
+	read
+		.recv_timeout(Duration::from_secs(20))
+		.expect("it is read");
+	let says = |app: &App| {
+		let view = app.view();
+		[view.total, view.tip_time, view.time].map(|part| app.doc.text_content(part))
+	};
+	assert!(app.run(1_000.0) < 5, "it needs no frames");
+	assert_eq!(says(&app), ["/ 00:40", "00:20", "00:20"]);
+	app.button(false, x, y);
+	assert_eq!(says(&app), ["/ 01:00", "00:30", "00:20"], "until it is let go");
+}
+
+#[test]
+fn another_button_lets_go_of_the_knob() {
+	let mut app = App::of(&quiet());
+	let (x, y) = app.on_track(0.5);
+	// Pressed beside the timeline it takes the pointer over: neither release
+	// reaches the timeline.
+	let lose = |app: &mut App| {
+		app.point(x, y);
+		app.button(true, x, y);
+		app.point(x, 100.0);
+		let (pointer, mods, y) = (Pointer::default(), Modifiers::default(), 100.0);
+		let (other, first) = (PointerButton::Secondary, PointerButton::Primary);
+		for event in [
+			InputEvent::PointerDown { x, y, button: other, clicks: 1, pointer, mods },
+			InputEvent::PointerUp { x, y, button: other, pointer, mods },
+			InputEvent::PointerUp { x, y, button: first, pointer, mods },
+		] {
+			app.doc.handle_input(event);
+		}
+	};
+	lose(&mut app);
+	let (from, _) = app.on_track(0.25);
+	app.point(from, y);
+	assert_eq!(app.says(|view| view.time), "00:20", "the pointer takes it nowhere");
+	lose(&mut app);
+	let mut longer = quiet();
+	longer.extend_from_slice(b"[60, \"o\", \"five\"]\n");
+	app.show(&longer);
+	assert_eq!(app.says(|view| view.total), "/ 01:00");
+	assert!(!app.doc.has_class(app.view().tip, "on"), "nothing is pointed at");
+}
+
+#[test]
+fn text_added_under_a_held_knob_waits_without_frames() {
+	let text = opened(&quiet());
+	let mut app = App::in_file(&text, |doc, view, text| view.show(doc, text.as_deref()));
+	let (x, y) = app.on_track(0.5);
+	app.point(x, y);
+	app.button(true, x, y);
+	for more in ["[50, \"o\", \"five\"]\n", "[60, \"o\", \"six\"]\n"] {
+		let more = Rope::from(more);
+		text.borrow_mut().as_mut().expect("open").append(more);
+		assert!(app.run(1_000.0) < 5, "it needs no frames");
+		assert_eq!(app.says(|view| view.total), "/ 00:40");
+	}
+	app.button(false, x, y);
+	app.wait();
+	app.run(200.0);
+	app.wait();
+	assert_eq!(app.says(|view| view.total), "/ 01:00", "all of it shows then");
 }
 
 #[test]
@@ -704,13 +838,12 @@ fn a_terminal_too_large_is_scaled_down_whole() {
 
 #[test]
 fn a_file_view_plays_its_text_and_what_is_added_to_it() {
-	let lines = String::from_utf8(quiet()).expect("text");
-	let meta = FileMeta::new("demo.cast", Kind::Recording, 0, encoding::Meta::default(), false);
-	let text = Rc::new(RefCell::new(Some(Text::new(Rope::from(&*lines), meta, &Wake::Noop))));
+	let text = opened(&quiet());
 	let mut app = App::in_file(&text, |doc, view, text| view.show(doc, text.as_deref()));
 	assert_eq!((app.text().as_str(), app.plays()), ("one", false));
 	app.click(|view| view.play_btn);
 	app.run(1_500.0);
+	let terminal = app.terminal();
 	// It grows, as one still being recorded does.
 	let more = Rope::from("[60, \"o\", \"five\"]\n");
 	text.borrow_mut().as_mut().expect("open").append(more);
@@ -721,6 +854,7 @@ fn a_file_view_plays_its_text_and_what_is_added_to_it() {
 	app.wait();
 	assert_eq!(app.says(|view| view.total), "/ 01:00");
 	assert_eq!((app.text().as_str(), app.plays()), ("one\ntwo", true));
+	assert!(Rc::ptr_eq(&app.terminal(), &terminal), "on the screen it had");
 	// Its text in the player's place pauses it.
 	let show = |app: &mut App, mode| {
 		let file = app.file.expect("in a file view");
@@ -733,14 +867,33 @@ fn a_file_view_plays_its_text_and_what_is_added_to_it() {
 }
 
 #[test]
+fn a_toolbar_that_says_its_length_goes_on_doing_so() {
+	let mut bytes = quiet();
+	let shown = Arc::from(&*bytes);
+	let mut app = App::in_file(&Rc::default(), |doc, view, _| view.show_bytes(doc, &shown));
+	let file = app.file.expect("in a file view");
+	let mut grown = |app: &mut App, event: &str| {
+		bytes.extend_from_slice(event.as_bytes());
+		let shown = Arc::from(&*bytes);
+		file.with(&mut app.doc, |doc, view, _| view.show_bytes(doc, &shown));
+		app.wait();
+		let facts = app.doc.query_all(".ed-facts").expect("a selector")[0];
+		app.doc.text_content(facts)
+	};
+	assert_eq!(grown(&mut app, "[60, \"o\", \"five\"]\n"), "", "its host says none");
+	// All a host can say of one not read yet.
+	file.with(&mut app.doc, |doc, view, _| view.set_facts(doc, ""));
+	assert_eq!(grown(&mut app, "[70, \"o\", \"six\"]\n"), "20 × 4 · 01:10");
+	assert_eq!(grown(&mut app, "[80, \"o\", \"seven\"]\n"), "20 × 4 · 01:20");
+}
+
+#[test]
 fn only_a_file_with_text_offers_it() {
 	let offers = |app: &App| {
 		let switch = app.doc.query_all(".mode-seg").expect("a selector");
 		!switch.is_empty()
 	};
-	let meta = FileMeta::new("demo.cast", Kind::Recording, 0, encoding::Meta::default(), false);
-	let text = Rc::new(RefCell::new(Some(Text::new(Rope::from("{}"), meta, &Wake::Noop))));
-	let app = App::in_file(&text, |doc, view, text| view.show(doc, text.as_deref()));
+	let app = App::in_file(&opened(b"{}"), |doc, view, text| view.show(doc, text.as_deref()));
 	assert!(offers(&app));
 	// A compressed one comes as bytes.
 	let bytes = Arc::from(quiet());

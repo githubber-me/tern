@@ -92,8 +92,8 @@ enum Source {
 	Text(Rope),
 }
 
-/// Reads a recording off the UI thread.
-enum ReadTask {
+/// How far a [`ReadTask`] is.
+enum Stage {
 	/// Nothing is read yet.
 	New(Source),
 	/// Part of it is.
@@ -102,29 +102,48 @@ enum ReadTask {
 	Done,
 }
 
+/// Reads a recording off the UI thread.
+struct ReadTask {
+	/// How far it is.
+	stage: Stage,
+	/// What plays meanwhile.
+	plays: Option<Arc<Recording>>,
+}
+
+/// What a [`ReadTask`] read.
+struct Read {
+	/// The recording.
+	recording: Recording,
+	/// It [extends](Recording::extends) the one that plays.
+	extends:   bool,
+}
+
 impl ReadTask {
 	/// Reads on until `budget` is over; the recording, once all of it is read.
-	fn read(&mut self, budget: &Budget) -> Result<Option<Recording>, Error> {
-		let mut reading = match std::mem::replace(self, Self::Done) {
-			Self::New(Source::File(file)) => Reading::new(file)?,
-			Self::New(Source::Text(text)) => Reading::new(text.text(0..text.len()).into_owned())?,
-			Self::Begun(reading) => reading,
-			Self::Done => return Ok(None),
+	fn read(&mut self, budget: &Budget) -> Result<Option<Read>, Error> {
+		let mut reading = match std::mem::replace(&mut self.stage, Stage::Done) {
+			Stage::New(Source::File(file)) => Reading::new(file)?,
+			Stage::New(Source::Text(text)) => Reading::new(text.text(0..text.len()).into_owned())?,
+			Stage::Begun(reading) => reading,
+			Stage::Done => return Ok(None),
 		};
-		if reading.read(|| budget.over())? {
-			return reading.finish().map(Some);
+		if !reading.read(|| budget.over())? {
+			self.stage = Stage::Begun(reading);
+			return Ok(None);
 		}
-		*self = Self::Begun(reading);
-		Ok(None)
+		let recording = reading.finish()?;
+		let plays = self.plays.take();
+		let extends = plays.is_some_and(|plays| recording.extends(&plays));
+		Ok(Some(Read { recording, extends }))
 	}
 }
 
 impl Task for ReadTask {
-	type Out = Result<Recording, Error>;
+	type Out = Result<Read, Error>;
 
 	fn run(&mut self, budget: &Budget, out: &mut Vec<Self::Out>) -> bool {
 		out.extend(self.read(budget).transpose());
-		matches!(self, Self::Done)
+		matches!(self.stage, Stage::Done)
 	}
 }
 
@@ -489,13 +508,15 @@ pub struct ReplayView {
 	/// The file shown or being read, unless it is a document's text.
 	file:         Option<Arc<[u8]>>,
 	/// The recording being read.
-	reading:      Option<Handle<Result<Recording, Error>>>,
+	reading:      Option<Handle<Result<Read, Error>>>,
 	/// What plays, once read.
 	playing:      Option<Playing>,
 	/// The moment shown.
 	clock:        Clock,
 	/// Nobody saw it when it last ticked (its tab in the background).
 	unseen:       bool,
+	/// Where the pointer is on the timeline (its window x).
+	pointer:      Option<f32>,
 	/// What the timeline draws.
 	timeline:     Rc<RefCell<Timeline>>,
 	/// Whether the play button says Pause.
@@ -617,6 +638,7 @@ impl ReplayView {
 			playing: None,
 			clock,
 			unseen: false,
+			pointer: None,
 			timeline,
 			shown_plays: false,
 			shown_second: None,
@@ -633,7 +655,9 @@ impl ReplayView {
 
 	/// Shows the recording in `file`, gzipped or not: read off the UI thread,
 	/// then paused at its start, or at the moment shown of the one it takes
-	/// the place of. Cheap when it is shown already.
+	/// the place of. One that has only grown since goes on in the same screen,
+	/// with what was scrolled to and selected there. Cheap when it is shown
+	/// already.
 	pub fn show(&mut self, file: &Arc<[u8]>) {
 		if self
 			.file
@@ -655,14 +679,19 @@ impl ReplayView {
 
 	/// Reads `source` off the UI thread; what was being read is dropped.
 	fn read(&mut self, source: Source) {
-		self.reading = Some(work::spawn(ReadTask::New(source), self.waker.clone()));
+		let playing = self.playing.as_ref();
+		let plays = playing.map(|playing| Arc::clone(playing.player.recording()));
+		let task = ReadTask { stage: Stage::New(source), plays };
+		self.reading = Some(work::spawn(task, self.waker.clone()));
 	}
 
 	/// Goes on by a frame, before it is laid out: takes in a recording that
 	/// was read, plays on and draws the moment. True when it needs the next
 	/// frame; it asks for later ones itself.
 	pub fn tick(&mut self, doc: &mut Document) -> bool {
-		if let Some(reading) = &self.reading {
+		// The moments under a held knob stay where they are until it is let go.
+		let held = self.holds(doc);
+		if let Some(reading) = self.reading.as_ref().filter(|_| !held) {
 			let mut read = None;
 			let done = reading.drain(|recording| read = Some(recording));
 			if done || read.is_some() {
@@ -681,7 +710,7 @@ impl ReplayView {
 		let Playing { player, screen, behind, .. } = playing;
 		let recording = Arc::clone(player.recording());
 		self.unseen = !doc.rendered(self.root);
-		if self.unseen || self.timeline.borrow().dragged {
+		if self.unseen || held {
 			// It goes on once it is seen again, or the knob let go.
 			self.clock.last = self.clock.last.map(|_| doc.now);
 		} else {
@@ -707,7 +736,7 @@ impl ReplayView {
 				doc.wake_at(paced.map_or(due, |at| at.max(due)));
 			}
 		}
-		more || self.reading.is_some()
+		more || self.reading.is_some() && !held
 	}
 
 	/// Places the screen once the frame is laid out: in the middle of the
@@ -736,6 +765,20 @@ impl ReplayView {
 			doc.style(self.screen)
 				.set(P::Transform, [Transform::translate(at.x, at.y), Transform::scale(scale)]);
 		}
+	}
+
+	/// Whether the pointer holds the knob: nothing read is taken in meanwhile.
+	///
+	/// Another button pressed while it is held takes the pointer over, and the
+	/// timeline hears of no release.
+	pub(crate) fn holds(&mut self, doc: &mut Document) -> bool {
+		if doc.input().pressed() == Some(PointerButton::Primary) {
+			return self.timeline.borrow().dragged;
+		}
+		if std::mem::take(&mut self.timeline.borrow_mut().dragged) {
+			self.point(doc, None);
+		}
+		false
 	}
 
 	/// Whether a recording is being read.
@@ -771,8 +814,18 @@ impl ReplayView {
 		self.clock.last = None;
 	}
 
-	/// Takes in what reading the file came to.
-	fn open(&mut self, doc: &mut Document, read: Result<Recording, Error>) {
+	/// Takes in what reading the file came to: what plays goes on in its screen
+	/// when it has only grown, and gives way to any other recording.
+	fn open(&mut self, doc: &mut Document, read: Result<Read, Error>) {
+		let read = match (read, &mut self.playing) {
+			(Ok(Read { recording, extends: true }), Some(playing)) => {
+				let recording = Arc::new(recording);
+				playing.player.extend(Arc::clone(&recording));
+				self.measure(doc, recording);
+				return;
+			},
+			(read, _) => read.map(|read| read.recording),
+		};
 		self.close(doc);
 		doc.remove_class(self.root, "loading");
 		let mount = doc
@@ -784,9 +837,7 @@ impl ReplayView {
 				let end = f64::from(recording.duration());
 				self.clock.at = self.clock.at.min(end);
 				self.clock.from = self.clock.from.min(end);
-				self.timeline.borrow_mut().recording = Some(Arc::clone(&recording));
-				doc.set_attr(self.scrub, "aria-valuemax", recording.duration() / 1000);
-				doc.set_text(self.total, &format!("/ {}", format_timecode(end / 1000.0)));
+				self.measure(doc, Arc::clone(&recording));
 				let player = Player::new(recording, Theme::default());
 				let screen = mount(doc, self.screen, Rc::clone(player.terminal()));
 				self.playing = Some(Playing { player, screen, placed: None, behind: true });
@@ -801,6 +852,20 @@ impl ReplayView {
 		doc.toggle_class(self.bar, "ed-off", error.is_some());
 		doc.toggle_class(self.error_box, "ed-off", error.is_none());
 		doc.set_text(self.error_detail, &error.unwrap_or_default());
+	}
+
+	/// Lays the timeline out for `recording` and says how long it is.
+	fn measure(&mut self, doc: &mut Document, recording: Arc<Recording>) {
+		let duration = recording.duration();
+		doc.set_attr(self.scrub, "aria-valuemax", duration / 1000);
+		let total = format_timecode(f64::from(duration) / 1000.0);
+		doc.set_text(self.total, &format!("/ {total}"));
+		self.timeline.borrow_mut().recording = Some(recording);
+		doc.mark_paint(self.scrub);
+		// The pointer rests on another moment now.
+		if self.pointer.is_some() {
+			self.point(doc, self.pointer);
+		}
 	}
 
 	/// Takes the screen shown out of the document.
@@ -956,18 +1021,18 @@ impl ReplayView {
 		Track::of(doc.rect_now(self.scrub).raw(), zoom)
 	}
 
-	/// Points out moment `at` on the timeline, the label over it saying its
-	/// time and the marker it comes after; `None`: none.
-	fn point(&self, doc: &mut Document, at: Option<u32>) {
+	/// Points out the moment under window `x` on the timeline, the label over it
+	/// saying its time and the marker it comes after; `None`: none.
+	fn point(&mut self, doc: &mut Document, x: Option<f32>) -> Option<u32> {
+		self.pointer = x;
+		let at = x.and_then(|x| self.moment(doc, x));
 		let recording = self.timeline.borrow().recording.clone();
 		let pointed = recording.as_ref().zip(at);
 		self.timeline.borrow_mut().pointed =
 			pointed.map(|(recording, at)| share(recording, at.into()));
 		doc.mark_paint(self.scrub);
 		doc.toggle_class(self.tip, "on", pointed.is_some());
-		let Some((recording, at)) = pointed else {
-			return;
-		};
+		let (recording, at) = pointed?;
 		let markers = recording.markers();
 		let name = markers
 			.partition_point(|marker| marker.at <= at)
@@ -984,6 +1049,7 @@ impl ReplayView {
 		let x = (track.x_of(recording, at) - width / 2.0).clamp(view.x + edge, last);
 		doc.style(self.tip)
 			.set(P::Left, Length::Px((x - scrub.x) / track.zoom));
+		Some(at)
 	}
 }
 
@@ -1046,12 +1112,11 @@ fn on_scrub_down(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	ev.prevent();
 	let (x, target) = (ev.x, ev.current);
 	with_view(doc, root, |doc, view| {
-		let Some(at) = view.moment(doc, x) else {
+		let Some(at) = view.point(doc, Some(x)) else {
 			return;
 		};
 		doc.set_pointer_capture(target);
 		view.timeline.borrow_mut().dragged = true;
-		view.point(doc, Some(at));
 		view.seek(doc, at.into());
 	});
 }
@@ -1060,10 +1125,8 @@ fn on_scrub_down(doc: &mut Document, root: NodeId, ev: &mut Event) {
 fn on_scrub_move(doc: &mut Document, root: NodeId, ev: &Event) {
 	let x = ev.x;
 	with_view(doc, root, |doc, view| {
-		let at = view.moment(doc, x);
-		view.point(doc, at);
-		let dragged = view.timeline.borrow().dragged;
-		if let Some(at) = at.filter(|_| dragged) {
+		let held = view.holds(doc);
+		if let Some(at) = view.point(doc, Some(x)).filter(|_| held) {
 			view.seek(doc, at.into());
 		}
 	});

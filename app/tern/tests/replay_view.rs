@@ -36,6 +36,13 @@ fn assert_mode(session: &mut Session<Tern>, mode: &str) {
 	assert_eq!(blocks[0]["mode"], mode, "{blocks:?}");
 }
 
+/// The text of the first element of `selector`.
+fn says(session: &mut Session<Tern>, selector: &str) -> String {
+	let ui = &session.app().ui;
+	let found = ui.query_all(selector).expect("a selector");
+	ui.text_content(found[0])
+}
+
 /// Where the recording's screen stands: its left and top edge, width and
 /// height, in CSS pixels.
 fn place(session: &mut Session<Tern>) -> [f64; 4] {
@@ -108,6 +115,7 @@ fn recordings_play_in_the_windows_colors() {
 			run(&mut session, line);
 		}
 		assert_mode(&mut session, "replay");
+		assert_eq!(says(&mut session, ".ed-facts"), "40 × 10 · 00:01", "{path:?}");
 		let start = screen(&mut session, "start");
 		assert_eq!(green(&start), 0, "{path:?} is paused at its start");
 		for line in ["key Space", "wait 1200"] {
@@ -139,13 +147,19 @@ fn recordings_play_in_the_windows_colors() {
 	}
 
 	// A word double-clicked on the recording's screen (the second one of its
-	// first line) is copied: pasted over the text of the file, it is all there
-	// is.
+	// first line) stays selected as more is recorded and is copied: pasted over
+	// the text of the file, it is all there is.
 	run(&mut session, "wait 200");
 	let [x, y, w, h] = place(&mut session);
 	let (x, y) = (x + w * 6.5 / 40.0, y + h / 10.0);
+	let grown = std::fs::read_to_string(&cast).expect("read cast") + "[65,\"o\",\"more\"]\n";
+	for line in [&format!("dblclick {x} {y}"), &format!("file disk {grown:?}"), "file wait"] {
+		run(&mut session, line);
+	}
+	for (place, length) in [(".ed-replay-total", "/ 01:05"), (".ed-facts", "40 × 10 · 01:05")] {
+		assert_eq!(says(&mut session, place), length, "it was read again");
+	}
 	for line in [
-		&format!("dblclick {x} {y}"),
 		"key Meta+c",
 		"file mode text",
 		"file wait",

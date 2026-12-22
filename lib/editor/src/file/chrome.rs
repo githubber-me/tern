@@ -382,7 +382,14 @@ impl FileView {
 			more |= video.tick(ui, now);
 		}
 		if let Some(replay) = self.views.replay.filter(|_| self.mode == Mode::Replay) {
+			let reading = |ui: &UiDocument| replay.get(ui).is_some_and(ReplayView::reading);
+			let was_reading = reading(ui);
 			more |= replay.tick(ui);
+			// It may be longer now than its host had the toolbar say.
+			if was_reading && !reading(ui) && self.head.has_facts {
+				let facts = self.summary(ui);
+				self.set_facts(ui, &facts);
+			}
 		}
 		more |= self.tick_facts(ui);
 		self.sync_external(ui);

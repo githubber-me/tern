@@ -422,6 +422,8 @@ struct Head {
 	mode_t:    NodeId,
 	/// `.ed-facts`: the host's facts (`Ln 12, Col 4`, `1920 × 1080`).
 	facts:     NodeId,
+	/// The host says such facts, if only that there are none yet.
+	has_facts: bool,
 	/// How the toolbar fits its room.
 	fitting:   Fitting,
 	/// The toolbar spec last applied.
@@ -780,6 +782,7 @@ impl FileView {
 				seg: None,
 				mode_t,
 				facts,
+				has_facts: false,
 				fitting: Fitting {
 					parts:  fit::Parts {
 						bar: toolbar.root,
@@ -956,7 +959,7 @@ impl FileView {
 	/// Plays the recording written in `doc` once it loaded, unless that version
 	/// plays already. One that goes on changing (it is still recorded) is read
 	/// again [`REPLAY_READ_MS`] after it changed and once the last reading is
-	/// over; true while that waits.
+	/// over; true while that waits, unless for the knob to be let go.
 	fn show_replay_text(&mut self, ui: &mut UiDocument, doc: &Document) -> bool {
 		let replay = self.ensure_replay(ui);
 		let loaded = self
@@ -970,7 +973,9 @@ impl FileView {
 		if self.fed.replay_seen.is_some() {
 			let since = *self.fed.replay_since.get_or_insert(ui.now);
 			if ui.now - since < REPLAY_READ_MS || replay.get(ui).is_some_and(ReplayView::reading) {
-				return true;
+				// Letting go of the knob wakes the view.
+				let held = replay.with(ui, |ui, replay| replay.holds(ui));
+				return held != Some(true);
 			}
 		}
 		self.fed.replay_seen = Some(doc.version);
@@ -1697,6 +1702,7 @@ impl FileView {
 			self.head.fitting.widths = None;
 		}
 		self.head.fitting.facts = n;
+		self.head.has_facts = true;
 		ui.set_text(self.head.facts, facts);
 	}
 
