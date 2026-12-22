@@ -1783,6 +1783,8 @@ pub struct Host {
 	/// toasts, which the view it copies shows once, and gives nothing the
 	/// keyboard by itself.
 	pub(crate) copy:       bool,
+	/// Its program is played back from a recording ([`View::play_back`]).
+	pub(crate) recorded:   bool,
 }
 
 impl Host {

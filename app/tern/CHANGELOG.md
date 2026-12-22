@@ -25,6 +25,7 @@ versions (`src/changelog.rs`).
 
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
 - Colors that a program or theme script set were missing from **Record pane** clips, and when a phone or another computer opened the pane
+- On the web page of a shared **Record pane** clip, Copy on a code block said "Copied" but copied nothing
 - Copy, Select All and Use Selection for Find did nothing in the right-click menu of a Files block's preview
 
 #### iOS & Android

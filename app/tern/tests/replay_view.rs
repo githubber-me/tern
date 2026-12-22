@@ -5,10 +5,11 @@
 
 use std::io::Write as _;
 
+use serde_json::json;
 use stencil_harness::{Session, Viewport};
 use stencil_image::{Format, Limits, decode};
 use stencil_window::Json;
-use tern::view::Tern;
+use tern::{settings::Permission, view::Tern};
 
 /// The events of a recording that says something, then a second later fills
 /// its screen with green.
@@ -157,6 +158,67 @@ fn recordings_play_in_the_windows_colors() {
 	}
 	let text = std::fs::read_to_string(&cast).expect("read cast");
 	assert_eq!(text.trim_end(), "recording");
+}
+
+/// The program of a recorded chat is gone, but its viewer is not: its links
+/// open, and its Copy buttons copy.
+#[test]
+fn a_recorded_chat_opens_links_and_copies() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let cast = dir.path().join("chat.cast");
+	let text = "[the docs](https://example.test/a)\n\n```sh\ncargo test\n```\n";
+	let chat = [
+		("q", json!({"q": "hello", "v": [1], "app": "omp"})),
+		("o", json!({"id": "s1", "mode": "inline", "role": "omp.session"})),
+		(
+			"f",
+			json!({"sf": "s1", "s": 1, "ops": [
+				["add", "main", "s1", null, {"id": "main", "k": "col"}],
+				["add", "say", "main", null, {"id": "say", "k": "md", "p": {"text": text}}],
+			]}),
+		),
+	]
+	.map(|(verb, body)| format!("\u{1b}_tsp;{verb};{body}\u{1b}\\"))
+	.concat();
+	let header = json!({"version": 2, "width": 60, "height": 20});
+	std::fs::write(&cast, format!("{header}\n{}\n", json!([0, "o", chat]))).expect("write cast");
+
+	let args = vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()];
+	let mut session = Session::<Tern>::new(args).expect("a GPU and a boot");
+	let viewport = Viewport { width: 1100.0, height: 800.0, scale: 1.0 };
+	session
+		.open("replay-chat", dir.path().join("shots"), viewport, false, "")
+		.expect("tern boots");
+	let open = format!("file open {:?}", cast.to_string_lossy());
+	for line in ["ready", &open, "file wait", "wait 200"] {
+		run(&mut session, line);
+	}
+	// A link's text need not say where it leads: the setting for such links of
+	// programs decides.
+	let asked = json!({"op": "open-url", "url": "https://example.test/a"});
+	for (links, opened) in [(Permission::Deny, 0), (Permission::Allow, 1)] {
+		session.app().session.settings.hyperlinks = links;
+		run(&mut session, "click \".ed-replay a\" meta");
+		run(&mut session, "wait 100");
+		let system = run(&mut session, "system").expect("system replies");
+		let log = system["log"].as_array().expect("a log");
+		assert_eq!(log.iter().filter(|&op| *op == asked).count(), opened, "{links:?}: {system}");
+	}
+
+	// Pasted over the text of the file, what is copied is all there is.
+	for line in [
+		"click \".ed-replay .code-copy\"",
+		"file mode text",
+		"file wait",
+		"key Meta+a",
+		"key Meta+v",
+		"file save",
+		"file wait saved",
+	] {
+		run(&mut session, line);
+	}
+	let text = std::fs::read_to_string(&cast).expect("read cast");
+	assert_eq!(text.trim_end(), "cargo test");
 }
 
 /// The menu for a word that a finger holds on a tablet opens under that

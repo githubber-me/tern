@@ -139,6 +139,14 @@ impl View {
 		self.st.borrow_mut().clocks.timers.follow(now, ms);
 	}
 
+	/// The program is played back from a recording, which may be a stranger's:
+	/// from now on only clicks run a node's action. A press elsewhere
+	/// (`outside`), a drag (`swipe`) or a key could open or copy what the viewer
+	/// never clicked. The tray leaves the keys to the player.
+	pub fn play_back(&mut self) {
+		self.st.borrow_mut().host.recorded = true;
+	}
+
 	/// The pane is switching to this chat. Present its existing messages
 	/// and dock together on the first frame, even on a fresh mount.
 	pub fn switch_chat(&mut self, ui: &mut stencil_ui::Document, surface: &Surface) {
@@ -1064,11 +1072,11 @@ impl View {
 	}
 
 	/// Remounts without keeping half-written drawing state. Only the host's
-	/// wire id, copy flag and outstanding media releases survive.
+	/// wire id, copy and recording flags and outstanding media releases survive.
 	fn remount(&mut self, ui: &mut stencil_ui::Document) -> bool {
-		let (regions, sf, copy, paced) = {
+		let (regions, sf, copy, recorded, paced) = {
 			let st = self.st.borrow();
-			(st.regions, st.sf.clone(), st.host.copy, st.transcript.pacing)
+			(st.regions, st.sf.clone(), st.host.copy, st.host.recorded, st.transcript.pacing)
 		};
 		let [Some(main), Some(dock), Some(layer)] = regions.map(|el| ui.parent(el)) else {
 			return false;
@@ -1085,6 +1093,7 @@ impl View {
 		let mut st = self.st.borrow_mut();
 		st.sf = sf;
 		st.host.copy = copy;
+		st.host.recorded = recorded;
 		st.transcript.pacing = paced;
 		st.out = out;
 		true

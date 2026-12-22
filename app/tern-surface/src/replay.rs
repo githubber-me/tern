@@ -15,6 +15,12 @@
 //!
 //! The recorded grid is never refitted: the pane is as large as its columns
 //! and rows take ([`Pane::natural`]), and a host with less room scales it.
+//!
+//! Its program is gone, but its viewer is not: what they copy from a surface
+//! goes to the clipboard, and a link they open there is an action of the grid
+//! as an OSC 8 one in the cells is ([`TermAction::OpenHyperlink`]), for the
+//! host to follow or not. Only what they click does either
+//! ([`View::play_back`]). What a surface would tell its program is dropped.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -22,7 +28,7 @@ use stencil_math::{Size, Vec2};
 use stencil_term::{
 	CellSize, RevealAt, Screen, SurfaceId, SurfaceMode, Terminal, surface::EpochId,
 };
-use stencil_termview::{Align, Cover, Grid, GridHandle, Options, Target};
+use stencil_termview::{Align, Cover, Grid, GridHandle, Options, Target, TermAction};
 use stencil_ui::{Document, ItemsRevision, NodeId, Tag, css::Length, text::LineHeight};
 
 use crate::{
@@ -332,9 +338,9 @@ impl Pane {
 	/// moved, and the views fit to the part of their blocks it shows,
 	/// drawing again while their fits move what it lays out.
 	pub fn fit(&mut self, doc: &mut Document) {
-		self.grid.with(doc, |grid, doc, term| {
+		let opened = self.grid.with(doc, |grid, doc, term| {
 			let Some(term) = term else {
-				return;
+				return Vec::new();
 			};
 			let fit = grid.fit(doc, term);
 			// The grid drops its painted rows when it measures the cell anew (a
@@ -374,8 +380,11 @@ impl Pane {
 				grid.draw(doc, term);
 				draw = self.views.fit(doc, grid, term, &self.look, true);
 			}
-			self.views.after_draw(doc, grid, term);
+			self.views.after_draw(doc, grid, term)
 		});
+		for link in opened.unwrap_or_default() {
+			doc.emit(self.grid.root(), link);
+		}
 	}
 }
 
@@ -546,6 +555,7 @@ impl Views {
 					View::mount(ui, hosts)
 				};
 				view.pace(true);
+				view.play_back();
 				self.mounted.push(Mounted {
 					key,
 					view,
@@ -630,9 +640,16 @@ impl Views {
 	}
 
 	/// After the grid drew: scrolls to what the program asked to reveal and
-	/// drops the views' other outputs (a recording answers nothing).
-	fn after_draw(&mut self, ui: &mut Document, grid: &mut Grid, term: &mut Terminal) {
-		let mut reveals = Vec::new();
+	/// copies what the viewer did, showing where it came from. Returns the links
+	/// they opened; the views' other outputs are dropped (a recording answers
+	/// nothing).
+	fn after_draw(
+		&mut self,
+		ui: &mut Document,
+		grid: &mut Grid,
+		term: &mut Terminal,
+	) -> Vec<TermAction> {
+		let (mut reveals, mut opened) = (Vec::new(), Vec::new());
 		for m in &mut self.mounted {
 			let Some(surface) = term.screen().surfaces().get(m.key) else {
 				continue;
@@ -644,8 +661,19 @@ impl Views {
 				reveals.push((m.key, r.id.clone(), None, r.at));
 			}
 			for out in m.view.take() {
-				if let Output::Reveal { id, span, at } = out {
-					reveals.push((m.key, id, span, at));
+				match out {
+					Output::Reveal { id, span, at } => reveals.push((m.key, id, span, at)),
+					Output::Copy { text, node } => {
+						if let Some(rect) = node.and_then(|id| m.view.rect(ui, &id)) {
+							grid.flash_copied_at(ui, rect);
+						}
+						ui.copy(text);
+					},
+					// As an OSC 8 link's, its text need not say where it leads.
+					Output::Open { target: url, mods } => {
+						opened.push(TermAction::OpenHyperlink { url, mods });
+					},
+					_ => {},
 				}
 			}
 		}
@@ -667,6 +695,7 @@ impl Views {
 			};
 			grid.reveal(ui, term, Target::Block { key, top, h }, align);
 		}
+		opened
 	}
 
 	/// Keeps continuous motion on the repaint grid, or asks for the frame

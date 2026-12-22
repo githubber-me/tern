@@ -8,8 +8,9 @@
 //!
 //! The recorded program is long gone, so nothing its viewer does reaches it:
 //! text is selected and copied, and a web link opens as one in any other file
-//! would ([`act`]). The paths on its screen are those of the machine it ran
-//! on, so they open nothing.
+//! would, or as the setting for programs' links says where its text need not
+//! say where it leads ([`act`]). The paths on its screen are those of the
+//! machine it ran on, so they open nothing.
 
 use std::rc::Rc;
 
