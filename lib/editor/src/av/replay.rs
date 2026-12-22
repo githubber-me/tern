@@ -547,11 +547,11 @@ impl ReplayView {
 		let (mut error_box, mut error_icon, mut error_detail) =
 			(NodeId::default(), NodeId::default(), NodeId::default());
 		let root = ui!(retain doc, parent =>
-			<div class="ed-replay loading" tabindex="0" role="region" aria-label={Kind::Recording.label()}>
+			<div class="ed-replay" tabindex="0" role="region" aria-label={Kind::Recording.label()}>
 				<div ref={&mut stage} class="ed-replay-stage">
 					<div ref={&mut screen} class="ed-replay-screen"/>
 				</div>
-				<div ref={&mut bar} class="ed-replay-bar">
+				<div ref={&mut bar} class="ed-replay-bar ed-off">
 					<button ref={&mut play_btn} class="icon-btn ed-replay-btn"/>
 					<span class="ed-replay-time">
 						<span ref={&mut time}/>
@@ -827,7 +827,6 @@ impl ReplayView {
 			(read, _) => read.map(|read| read.recording),
 		};
 		self.close(doc);
-		doc.remove_class(self.root, "loading");
 		let mount = doc
 			.context::<EditorPolicy>(self.root)
 			.and_then(|policy| policy.replay.clone());

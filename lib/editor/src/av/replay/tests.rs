@@ -799,12 +799,14 @@ fn text_added_under_a_held_knob_waits_without_frames() {
 
 #[test]
 fn what_cannot_be_played_says_why() {
-	let mut app = App::of(b"not a recording");
+	let mut app = App::new(Some(Size::new(400.0, 200.0)));
 	let shown = |app: &App| {
 		let view = app.view();
 		let off = |node| app.doc.has_class(node, "ed-off");
 		(!off(view.error_box), !off(view.bar))
 	};
+	assert_eq!(shown(&app), (false, false), "nothing is known yet");
+	app.show(b"not a recording");
 	assert_eq!(shown(&app), (true, false));
 	assert_eq!(app.says(|view| view.error_detail), Error::Header.to_string());
 	assert_eq!(app.view().summary(), "");
