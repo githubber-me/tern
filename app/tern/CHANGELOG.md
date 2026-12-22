@@ -17,6 +17,10 @@ versions (`src/changelog.rs`).
 
 - **Terminal recordings**: `.cast` (asciinema) and `.ompcast` files play in a file block: go to any moment, change the speed, skip idle time and copy the text
 
+### Changed
+
+- When a **Record pane** clip could not be uploaded, the notice that says where it was saved can open it
+
 ### Fixed
 
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
