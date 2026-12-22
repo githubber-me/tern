@@ -170,9 +170,10 @@ impl View {
 		self.st.borrow_mut().host.away = true;
 	}
 
-	/// [`View::mount`] for a copy of a view shown elsewhere (a thumbnail):
-	/// it draws the same document but shows none of its `toast`s, which the
-	/// view it copies shows.
+	/// [`View::mount`] for a copy of a view shown elsewhere (a thumbnail) or
+	/// long ago (a recording): it draws the same document but shows none of
+	/// its `toast`s, which the view it copies shows, and leaves the keyboard
+	/// where it is, whatever its program asks to have it.
 	pub fn mount_copy(ui: &mut stencil_ui::Document, hosts: Hosts) -> Self {
 		let view = Self::mount(ui, hosts);
 		view.st.borrow_mut().host.copy = true;

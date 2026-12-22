@@ -1780,7 +1780,8 @@ pub struct Host {
 	/// [`Env::plain_links`] at the last sync.
 	plain_links:           bool,
 	/// A copy of a view shown elsewhere ([`View::mount_copy`]): it shows no
-	/// toasts, which the view it copies shows once.
+	/// toasts, which the view it copies shows once, and gives nothing the
+	/// keyboard by itself.
 	pub(crate) copy:       bool,
 }
 

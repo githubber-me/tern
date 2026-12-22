@@ -1000,7 +1000,7 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		t.close_at = None;
 	}
 	apply(ui, t);
-	if ask && shown {
+	if ask && shown && !cx.st.host.copy {
 		enter(ui, t);
 	} else if !shown && t.focused(ui) {
 		give_back(ui, t);

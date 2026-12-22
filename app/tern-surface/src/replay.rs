@@ -80,7 +80,8 @@ pub struct Look {
 	/// Command blocks show their native view ([`Env::native_output`]).
 	pub native_output:   bool,
 	/// The pane stands in a window among live ones: its surfaces raise no
-	/// toasts and load no pages there ([`View::mount_copy`]).
+	/// toasts, load no pages and take no keyboard there
+	/// ([`View::mount_copy`]).
 	pub embedded:        bool,
 }
 
