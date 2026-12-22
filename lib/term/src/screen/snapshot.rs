@@ -42,9 +42,10 @@
 //! the next until it changes or leaves, so the store writes each page once
 //! and [`join_history`] puts the snapshot back together.
 //!
-//! Lines use the packing in [`super::pack`]. Ordinary snapshots omit images;
-//! live mirror checkpoints include them. Neither carries user marks or the
-//! viewport's scroll position.
+//! Lines use the packing in [`super::pack`]. Ordinary snapshots omit images
+//! and the colors a program changed; live mirror checkpoints include them, and
+//! public copies the colors. None carries user marks or the viewport's scroll
+//! position.
 
 use std::{collections::VecDeque, sync::Arc};
 
@@ -101,8 +102,9 @@ impl Screen {
 		!self.gfx.main.upload_pending() && !self.gfx.alt.upload_pending()
 	}
 
-	/// [`Self::save`] with the parser and graphics needed to continue the
-	/// imageless output stream. Take only when [`Self::can_save_live`] holds.
+	/// [`Self::save`] with the parser, graphics and program colors needed to
+	/// continue the imageless output stream. Take only when
+	/// [`Self::can_save_live`] holds.
 	#[must_use]
 	pub fn save_live(&self) -> Vec<u8> {
 		let _span =
@@ -121,22 +123,23 @@ impl Screen {
 		message(self, false, false).encode_to_vec()
 	}
 
-	/// [`Screen::save`] for a copy others see (a pane recording): without
-	/// the OSC 1337 user variables, and with the environment the shell
-	/// reported for its prompts ([`crate::prompt_bar::model::ShellState::env`]:
-	/// `PATH` and the variables `TERN_PROMPT_ENV` names) cut to `HOME`, which
-	/// bars draw the directory under as `~`, in the next prompt's state and
-	/// every bar Tern drew from one.
+	/// [`Screen::save`] for a copy others see (a pane recording): with the
+	/// colors its running program changed, without the OSC 1337 user variables,
+	/// and with the environment the shell reported for its prompts
+	/// ([`crate::prompt_bar::model::ShellState::env`]: `PATH` and the variables
+	/// `TERN_PROMPT_ENV` names) cut to `HOME`, which bars draw the directory
+	/// under as `~`, in the next prompt's state and every bar Tern drew from
+	/// one.
 	#[must_use]
 	pub fn save_public(&self) -> Vec<u8> {
-		public(message(self, true, false)).encode_to_vec()
+		public(self, true).encode_to_vec()
 	}
 
 	/// [`Screen::save_bare`] for a copy others see, as
 	/// [`Screen::save_public`].
 	#[must_use]
 	pub fn save_bare_public(&self) -> Vec<u8> {
-		public(message(self, false, false)).encode_to_vec()
+		public(self, false).encode_to_vec()
 	}
 
 	/// A screen from [`Screen::save`] bytes, with `config` (the scrollback
@@ -411,6 +414,10 @@ impl Screen {
 			let frame = frame_of(held, rows, cols)?;
 			s.hold(frame);
 		}
+		if let Some(colors) = &m.colors {
+			s.palette.restore(colors);
+		}
+		s.vt.last_char = char::from_u32(m.last_char).filter(|&last| last != '\0');
 		Ok(s)
 	}
 }
@@ -523,6 +530,8 @@ fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 		cell_width: if live { s.cell_px.width } else { 0 },
 		cell_height: if live { s.cell_px.height } else { 0 },
 		held: s.held().map(pb::HeldFrame::from),
+		colors: live.then(|| s.palette.save()).flatten(),
+		last_char: s.vt.last_char.filter(|_| live).map_or(0, u32::from),
 	}
 }
 
@@ -564,11 +573,14 @@ fn frame_of(h: pb::HeldFrame, rows: usize, cols: usize) -> Result<Frame, Corrupt
 	})
 }
 
-/// `m` for a copy others see ([`Screen::save_public`]): the shell's
+/// `s`, with its surfaces or without, for a copy others see
+/// ([`Screen::save_public`]): in the colors its program changed, the shell's
 /// environment cut to `HOME` in the next prompt's state, the current, next
 /// and fresh bars, and the bars on the rows of the grid, the alternate
 /// screen's stash and a held frame.
-fn public(mut m: pb::Screen) -> pb::Screen {
+fn public(s: &Screen, surfaces: bool) -> pb::Screen {
+	let mut m = message(s, surfaces, false);
+	m.colors = s.palette.save();
 	m.user_vars.clear();
 	for json in [&mut m.prompt_bar, &mut m.prompt_bar_next, &mut m.fresh_prompt_bar]
 		.into_iter()
@@ -1103,6 +1115,32 @@ mod tests {
 		mirror_utf8.feed(&[0xac]);
 		assert_eq!(seen(&mirror_utf8), seen(&host));
 		assert!(mirror_utf8.scrollback_text().contains('€'), "{:?}", mirror_utf8.scrollback_text());
+	}
+
+	#[test]
+	fn a_live_snapshot_keeps_the_programs_colors_and_the_character_rep_repeats() {
+		let mut host = Screen::new(20, 4);
+		host.feed(b"\x1b]11;#102030\x07\x1b[#P\x1b]11;#405060\x07\x1b]4;1;#0f0\x07\x1b[31mab");
+		let mut mirror = Screen::restore(&host.save_live(), Config::default()).expect("restores");
+		let colors = |s: &Screen| (s.palette().default_bg(), s.palette().palette(1));
+		assert_eq!(colors(&mirror), colors(&host));
+		assert_eq!(colors(&mirror), (Rgb8::from_u32(0x40_50_60), Rgb8::from_u32(0x00_ff_00)));
+		// The output goes on: `b` repeated, then the pushed colors back.
+		for screen in [&mut host, &mut mirror] {
+			screen.feed(b"\x1b[3b\x1b[#Q");
+		}
+		assert_eq!(seen(&mirror), seen(&host));
+		assert_eq!(mirror.scrollback_text().trim_end(), "abbbb");
+		assert_eq!(colors(&mirror), colors(&host));
+		assert_eq!(mirror.palette().default_bg(), Rgb8::from_u32(0x10_20_30));
+		// A recording starts in them: its program runs on, too.
+		for saved in [host.save_public(), host.save_bare_public()] {
+			let copy = Screen::restore(&saved, Config::default()).expect("restores");
+			assert_eq!(colors(&copy), colors(&host));
+		}
+		// A program's colors end with it: nothing kept on disk has them.
+		let stored = Screen::restore(&host.save(), Config::default()).expect("restores");
+		assert_eq!(colors(&stored), colors(&Screen::new(20, 4)));
 	}
 
 	#[test]

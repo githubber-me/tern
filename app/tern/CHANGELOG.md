@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
+- Colors that a program or theme script set were missing from **Record pane** clips, and when a phone or another computer opened the pane
 
 ## 1.0.2
 
