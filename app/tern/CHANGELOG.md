@@ -18,6 +18,10 @@ versions (`src/changelog.rs`).
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
 - Colors that a program or theme script set were missing from **Record pane** clips, and when a phone or another computer opened the pane
 
+#### iOS & Android
+
+- Tapping a PDF's text brought up the keyboard
+
 ## 1.0.2
 
 ### Breaking Changes
