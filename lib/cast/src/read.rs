@@ -106,7 +106,7 @@ enum Kind {
 }
 
 /// One event: what it holds runs to where the next one's starts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
 	/// When, in milliseconds from the start.
 	at:    u32,
@@ -164,6 +164,25 @@ impl Recording {
 		reading.finish()
 	}
 
+	/// Whether this is `old` and what was recorded since, from the moment it
+	/// ends at: a player of `old` can go on with this one
+	/// ([`Player::extend`](crate::Player::extend)).
+	///
+	/// Takes time in proportion to what `old` holds.
+	pub fn extends(&self, old: &Self) -> bool {
+		let (count, held) = (old.count(), old.bytes.len());
+		let next = self.entries.get(count);
+		let since = next.map_or(self.duration, |next| next.at);
+		// Output of the very moment `old` ends at is part of its last event.
+		let gains = |last: &Entry| last.kind == Kind::Output && last.at == old.duration;
+		let end = self.offset(count);
+		self.size == old.size
+			&& since >= old.duration
+			&& (end == held || (end > held && old.entries.last().is_some_and(gains)))
+			&& self.entries.starts_with(&old.entries)
+			&& self.bytes.starts_with(&old.bytes)
+	}
+
 	/// The terminal's columns and rows as the recording starts.
 	pub const fn size(&self) -> (u16, u16) {
 		self.size
@@ -215,6 +234,11 @@ impl Recording {
 		from..to
 	}
 
+	/// How many events it has.
+	pub(crate) const fn count(&self) -> usize {
+		self.entries.len()
+	}
+
 	/// How many events have happened by `ms`.
 	pub(crate) fn due(&self, ms: u32) -> usize {
 		self.entries.partition_point(|entry| entry.at <= ms)
@@ -229,7 +253,7 @@ impl Recording {
 	/// Event `index` with its time; output shares the recording's memory.
 	pub(crate) fn event(&self, index: usize) -> (u32, Held) {
 		let entry = self.entries[index];
-		let held = || self.bytes.slice(self.range(index));
+		let held = || self.held(self.range(index));
 		let event = match entry.kind {
 			Kind::Output => Held::Output(held()),
 			Kind::Keyframe => Held::Keyframe(held()),
@@ -249,6 +273,12 @@ impl Recording {
 			.entries
 			.get(count)
 			.map_or(self.bytes.len(), |entry| entry.start as usize)
+	}
+
+	/// What the events hold in `range` of their bytes, in the recording's
+	/// memory.
+	pub(crate) fn held(&self, range: Range<usize>) -> Bytes {
+		self.bytes.slice(range)
 	}
 
 	/// Where event `index`'s bytes are.

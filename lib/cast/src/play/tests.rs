@@ -213,9 +213,10 @@ fn session(rng: &mut Rng, len: usize) -> Vec<u8> {
 	out
 }
 
-/// A recording of [`session`]s cut anywhere, with resizes and, now and then,
-/// time to think or a keyframe of quite another screen, as one pausing leaves.
-fn recorded(rng: &mut Rng) -> Arc<Recording> {
+/// The file of a recording of [`session`]s cut anywhere, with resizes and, now
+/// and then, time to think or a keyframe of quite another screen, as one
+/// pausing leaves.
+fn recorded(rng: &mut Rng) -> Vec<u8> {
 	let mut at = 0;
 	let mut events = Vec::new();
 	let output = session(rng, 300_000);
@@ -236,27 +237,106 @@ fn recorded(rng: &mut Rng) -> Arc<Recording> {
 			},
 		}
 	}
-	recording((24, 8), &events)
+	clip((24, 8), &events)
 }
+
+/// Asserts that `player` shows at `ms` what playing `recording` to it from the
+/// start shows.
+#[track_caller]
+fn assert_shows(player: &mut Player, recording: &Recording, ms: u32) {
+	show(player, ms);
+	let linear = seen(written(recording, ms).screen_mut());
+	let shown = seen(player.terminal().borrow_mut().screen_mut());
+	assert_eq!(shown.text, linear.text, "at {ms}");
+	assert!(shown == linear, "at {ms}: the text is the same, the rest is not");
+}
+
+/// What the random sessions start from.
+const SEEDS: [u64; 3] = [0x9e37_79b9_7f4a_7c15, 0x1234_5678_9abc_def0, 0xdead_beef_cafe_f00d];
 
 #[test]
 fn any_moment_sought_shows_what_playing_to_it_shows() {
-	for seed in [0x9e37_79b9_7f4a_7c15, 0x1234_5678_9abc_def0, 0xdead_beef_cafe_f00d] {
+	for seed in SEEDS {
 		let mut rng = Rng(seed);
-		let recording = recorded(&mut rng);
+		let recording = Arc::new(Recording::read(recorded(&mut rng)).expect("a recording"));
 		let mut player = keeping(Arc::clone(&recording), 1500);
 		let end = recording.duration();
 		// Halfway first, then all over: forwards, back, and to the same place.
 		let mut moments = vec![end / 2, end / 2, end, 0];
 		moments.extend((0..40).map(|_| rng.below(end as usize + 1) as u32));
 		for ms in moments {
-			show(&mut player, ms);
-			let linear = seen(written(&recording, ms).screen_mut());
-			let shown = seen(player.terminal().borrow_mut().screen_mut());
-			assert_eq!(shown.text, linear.text, "seed {seed:x} at {ms}");
-			assert!(shown == linear, "seed {seed:x} at {ms}: the text is the same, the rest is not");
+			assert_shows(&mut player, &recording, ms);
 		}
 		assert!(player.checkpoints.len() > 4, "kept {}", player.checkpoints.len());
+	}
+}
+
+#[test]
+fn a_recording_that_grows_is_played_on() {
+	// Enough output that the screen after it is worth keeping.
+	let two = b"\x1b[Hone two".repeat(1000);
+	let start = [(0, Event::Output(b"one")), (10, Event::Output(&two))];
+	let mut player = keeping(recording((20, 3), &start), 1);
+	show(&mut player, 10);
+	assert_eq!(player.checkpoints.len(), 1);
+	// More comes at the very moment shown, and after it.
+	let more = [(10, Event::Output(b" three")), (20, Event::Output(b" four"))];
+	player.extend(recording((20, 3), &[start, more].concat()));
+	assert_eq!(player.step(), Step { replaced: false, changed: true, more: false });
+	assert_eq!(player.step(), Step::default());
+	for (ms, text) in
+		[(10, "one two three"), (0, "one"), (20, "one two three four"), (10, "one two three")]
+	{
+		show(&mut player, ms);
+		assert_eq!(drawn(&player.terminal().borrow()), text);
+	}
+}
+
+#[test]
+fn a_recording_that_grows_amid_an_event_is_played_on() {
+	// More output than one step takes in.
+	let flood = b"\x1b[Hone two".repeat(2 << 20);
+	let events =
+		[(0, Event::Output(b"one")), (10, Event::Output(&flood)), (10, Event::Output(b" three"))];
+	let mut player = keeping(recording((20, 3), &events[..2]), 1);
+	player.seek(10);
+	for _ in 0..2 {
+		assert!(player.step_for(Duration::ZERO).more);
+	}
+	player.extend(recording((20, 3), &events));
+	// There, then there again from the screen kept on the way.
+	for ms in [10, 0, 10] {
+		show(&mut player, ms);
+	}
+	assert_eq!(player.checkpoints.len(), 1);
+	assert_eq!(drawn(&player.terminal().borrow()), "one two three");
+}
+
+#[test]
+fn a_recording_shows_the_same_however_it_grew() {
+	for seed in SEEDS {
+		let mut rng = Rng(seed);
+		let file = recorded(&mut rng);
+		let ends: Vec<_> = memchr::memchr_iter(b'\n', &file).collect();
+		let read =
+			|lines: usize| Recording::read(file[..=ends[lines]].to_vec()).expect("a recording");
+		let mut lines = 1;
+		let mut player = keeping(Arc::new(read(lines)), 1500);
+		let mut kept = 0;
+		while lines + 1 < ends.len() {
+			lines = (lines + 1 + rng.below(400)).min(ends.len() - 1);
+			let grown = Arc::new(read(lines));
+			assert!(grown.extends(player.recording()), "{lines} lines");
+			player.extend(Arc::clone(&grown));
+			// Where it was first, which may be the moment that more came at.
+			let end = grown.duration();
+			for ms in [player.at(), rng.below(end as usize + 1) as u32, end] {
+				assert_shows(&mut player, &grown, ms);
+			}
+			assert!(player.checkpoints.len() >= kept, "it keeps what it kept");
+			kept = player.checkpoints.len();
+		}
+		assert!(kept > 4, "kept {kept}");
 	}
 }
 

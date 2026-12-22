@@ -253,6 +253,40 @@ fn a_recording_reads_the_same_a_line_at_a_time() {
 }
 
 #[test]
+fn a_recording_that_grew_extends_what_it_was() {
+	let cast = |cols: u8, events: &str| {
+		read(&format!("{{\"version\":2,\"width\":{cols},\"height\":24}}\n{events}"))
+	};
+	let old = "[1,\"o\",\"one\"]\n[2,\"o\",\"two\"]\n";
+	let end = "[3,\"m\",\"end\"]\n";
+	let resize = "[2,\"r\",\"90x24\"]\n";
+	let ended: &str = &format!("{old}{end}");
+	let more = |of: &str, at: &str| format!("{of}[{at},\"o\",\"more\"]\n");
+	for (from, to, extends) in [
+		(old, old.to_owned(), true),
+		// What comes at the moment it ended at is joined to its last output.
+		(old, more(old, "2"), true),
+		(old, more(&more(old, "2"), "3"), true),
+		(old, more(&format!("{old}{resize}"), "2"), true),
+		(ended, more(ended, "3"), true),
+		(ended, more(old, "4"), true),
+		// Nothing may have come before that.
+		(ended, old.to_owned(), false),
+		(ended, more(old, "2") + end, false),
+		(ended, more(old, "2.5") + end, false),
+		(old, "[1,\"o\",\"one\"]\n".to_owned(), false),
+		(old, old.replace("two", "too"), false),
+		(old, old.replace("[2", "[2.5"), false),
+		(old, old.replace("two", "t\"]\n[3,\"o\",\"wo"), false),
+		(old, old.replace("[2", &format!("{resize}[2")), false),
+	] {
+		let (from, to) = (cast(80, from), cast(80, &to));
+		assert_eq!(to.extends(&from), extends, "{:?} from {:?}", events(&to), events(&from));
+	}
+	assert!(!cast(81, old).extends(&cast(80, old)), "another size");
+}
+
+#[test]
 fn a_keyframe_a_stranger_wrote_touches_no_file() {
 	let file = Lure::new("read");
 	let mut screen = Screen::new(20, 4).save_public();

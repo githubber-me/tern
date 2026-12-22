@@ -58,6 +58,9 @@ pub struct Player {
 	inbox:       Inbox,
 	/// The event written next.
 	next:        usize,
+	/// How many of the recording's bytes were written: not all that the last
+	/// event holds when it gained some since ([`Player::extend`]).
+	written:     usize,
 	/// The moment sought.
 	at:          u32,
 	/// The moment by which time alone, with no event, had changed the screen (a
@@ -123,6 +126,7 @@ impl Player {
 			term: Rc::new(RefCell::new(term)),
 			inbox,
 			next: 0,
+			written: 0,
 			at: 0,
 			lapsed: None,
 			checkpoints: Vec::new(),
@@ -134,6 +138,21 @@ impl Player {
 	/// The recording it plays.
 	pub const fn recording(&self) -> &Arc<Recording> {
 		&self.recording
+	}
+
+	/// Goes on with `recording`, which is the one it plays and what was recorded
+	/// since ([`Recording::extends`]): the terminal stays as it is, as do the
+	/// screens kept on the way.
+	pub fn extend(&mut self, recording: Arc<Recording>) {
+		let last = std::mem::replace(&mut self.recording, recording);
+		let count = last.count();
+		if self.recording.offset(count) > last.offset(count) {
+			// The last event gained output of its own moment: a screen kept after
+			// it lacks that.
+			self
+				.checkpoints
+				.pop_if(|checkpoint| checkpoint.next == count);
+		}
 	}
 
 	/// The terminal it plays into: the same one as long as the player lives,
@@ -173,7 +192,7 @@ impl Player {
 		let due = self.recording.due(self.at);
 		let mut step = Step { replaced: self.start(due), ..Step::default() };
 		loop {
-			step.more = self.next < due || self.term.borrow().backlogged();
+			step.more = self.next < due || self.gained() || self.term.borrow().backlogged();
 			if !step.more || (step.changed && started.elapsed() >= time) {
 				break;
 			}
@@ -237,6 +256,11 @@ impl Player {
 		true
 	}
 
+	/// Whether the last event written holds more by now.
+	fn gained(&self) -> bool {
+		self.written < self.recording.offset(self.next)
+	}
+
 	/// Writes the rest of the last event or else the next one; true when it
 	/// replaced the screen.
 	fn write(&mut self) -> bool {
@@ -244,8 +268,18 @@ impl Player {
 			self.term.borrow_mut().pump();
 			return false;
 		}
+		if self.gained() {
+			let end = self.recording.offset(self.next);
+			self
+				.inbox
+				.push_bytes(self.recording.held(self.written..end));
+			self.written = end;
+			self.term.borrow_mut().pump();
+			return false;
+		}
 		let (at, event) = self.recording.event(self.next);
 		self.next += 1;
+		self.written = self.recording.offset(self.next);
 		self.lapsed = None;
 		match event {
 			Held::Output(bytes) => {
@@ -278,8 +312,10 @@ impl Player {
 		})
 	}
 
-	/// Shows `screen`, as it was `at` ms from the start, in place of the last.
+	/// Shows `screen`, as it was `at` ms from the start with every event before
+	/// the next one written, in place of the last.
 	fn show(&mut self, screen: Screen, at: u32) {
+		self.written = self.recording.offset(self.next);
 		self.inbox = Inbox::new();
 		let mut term = self.term.borrow_mut();
 		let cell = term.screen().cell_size();
@@ -316,6 +352,7 @@ impl Player {
 		// A copy knows neither when a synchronized update began nor of more than
 		// one cursor.
 		if term.backlogged()
+			|| self.gained()
 			|| screen.mid_sequence()
 			|| screen.synchronized()
 			|| !screen.can_save_live()
