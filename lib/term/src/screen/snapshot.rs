@@ -59,7 +59,7 @@ use super::{
 	Charset, Cursor, CursorShape, Modes, Saved, Screen,
 	bar::{Bars, FreshBar},
 	links::HyperlinkPool,
-	pack::{self, Corrupt, Writer},
+	pack::{self, Corrupt, Reader, Writer},
 	scrollback::{Landmark, Scrollback},
 	snapshot_legacy,
 	sync::Frame,
@@ -75,6 +75,10 @@ use crate::{
 	status::Records,
 	surface::SurfaceId,
 };
+
+/// Most cells a restored screen has, far past what any display shows: a
+/// damaged or forged size must not exhaust memory.
+pub(super) const MAX_CELLS: usize = 1 << 22;
 
 impl Screen {
 	/// The screen, without its scrollback, as bytes [`Screen::restore`]
@@ -146,20 +150,53 @@ impl Screen {
 	/// comes later through [`Screen::restore_history`]).
 	///
 	/// # Errors
-	/// When the bytes are not a screen snapshot.
+	/// When the bytes are not a screen snapshot, or one of a screen larger than
+	/// any display shows.
 	pub fn restore(bytes: &[u8], config: Config) -> Result<Self, Corrupt> {
 		let _span = tracing::debug_span!("screen_restore", bytes = bytes.len()).entered();
-		let mut screen = if bytes.starts_with(snapshot_legacy::SCREEN_MAGIC) {
-			snapshot_legacy::screen_v5(bytes, config)?
+		if bytes.starts_with(snapshot_legacy::SCREEN_MAGIC) {
+			snapshot_legacy::screen_v5(bytes, config).map(Self::holding)
 		} else {
-			Self::from_message(pb::Screen::decode(bytes).map_err(|_| Corrupt)?, config)?
+			let message = pb::Screen::decode(bytes).map_err(|_| Corrupt)?;
+			Self::from_message(message, config).map(Self::holding)
+		}
+	}
+
+	/// [`Screen::restore`] of [`Screen::save_public`] bytes that anyone may
+	/// have written: a recording is a file people pass on. What a public copy
+	/// never holds, such as a live mirror's images and unfinished sequences, is
+	/// left out, and so are the surfaces anchored in the scrollback, which it
+	/// comes without.
+	///
+	/// # Errors
+	/// As [`Screen::restore`], and for the snapshots of builds that wrote no
+	/// public copies.
+	pub fn restore_public(bytes: &[u8], config: Config) -> Result<Self, Corrupt> {
+		let _span = tracing::debug_span!("screen_restore_public", bytes = bytes.len()).entered();
+		let message = pb::Screen {
+			user_vars: Vec::new(),
+			parser: None,
+			graphics_main: None,
+			graphics_alt: None,
+			cell_width: 0,
+			cell_height: 0,
+			last_char: 0,
+			..pb::Screen::decode(bytes).map_err(|_| Corrupt)?
 		};
-		// Saved inside a synchronized update by a writer that kept no held
-		// frame: the update holds what was saved.
-		if screen.synchronized() && screen.held().is_none() {
-			screen.freeze();
+		let mut screen = Self::from_message(message, config).map(Self::holding)?;
+		for key in std::mem::take(&mut screen.tsp.surfaces.awaiting) {
+			screen.tsp.surfaces.remove(key);
 		}
 		Ok(screen)
+	}
+
+	/// The restored screen, holding what was saved when it was saved inside a
+	/// synchronized update by a writer that kept no held frame.
+	fn holding(mut self) -> Self {
+		if self.synchronized() && self.held().is_none() {
+			self.freeze();
+		}
+		self
 	}
 
 	/// The scrollback as bytes [`Screen::restore_history`] reads back.
@@ -299,13 +336,8 @@ impl Screen {
 
 	/// The screen a `Screen` message describes, with `config`.
 	fn from_message(m: pb::Screen, config: Config) -> Result<Self, Corrupt> {
-		let (Ok(c), Ok(rw)) = (u16::try_from(m.cols), u16::try_from(m.rows)) else {
-			return Err(Corrupt);
-		};
-		if c == 0 || rw == 0 {
-			return Err(Corrupt);
-		}
-		let (cols, rows) = (usize::from(c), usize::from(rw));
+		let (cols, rows) = (size_of(m.cols)?, size_of(m.rows)?);
+		let (c, rw) = grid_size(cols, rows)?;
 		let mut s = Self::with_config(c, rw, config);
 		s.scroll.blocks = m.blocks.unwrap_or(true);
 		s.grid = grid_of(&m.grid, &m.grid_statuses, rows, cols)?;
@@ -635,8 +667,9 @@ fn grid_of(
 	rows: usize,
 	cols: usize,
 ) -> Result<VecDeque<Line>, Corrupt> {
-	let mut lines = pack::decode_lines(packed)?;
-	if lines.len() != rows {
+	let mut packed = Reader::new(packed);
+	let mut lines = packed.grid(rows)?;
+	if !packed.done() {
 		return Err(Corrupt);
 	}
 	pack::set_bar_statuses(&mut lines, pack::status_pairs(statuses))?;
@@ -714,6 +747,18 @@ fn skip_field(buf: &mut &[u8]) -> Option<bool> {
 	};
 	*buf = buf.get(len..)?;
 	Some(tag == PAGES && wire == WireType::LengthDelimited)
+}
+
+/// The grid a snapshot says it holds, when a screen may have it.
+pub(super) fn grid_size(cols: usize, rows: usize) -> Result<(u16, u16), Corrupt> {
+	let (Ok(c), Ok(rw)) = (u16::try_from(cols), u16::try_from(rows)) else {
+		return Err(Corrupt);
+	};
+	if (1..=MAX_CELLS).contains(&(cols * rows)) {
+		Ok((c, rw))
+	} else {
+		Err(Corrupt)
+	}
 }
 
 /// A `usize` on the wire.
@@ -1007,6 +1052,7 @@ mod tests {
 	use prost::encoding::{WireType, encode_key, encode_varint};
 
 	use super::*;
+	use crate::cell::Cell;
 
 	/// What a viewer sees of `s`: every visible row's runs, the cursor, the
 	/// modes a program set and the whole scrollback's text.
@@ -1141,6 +1187,23 @@ mod tests {
 		// A program's colors end with it: nothing kept on disk has them.
 		let stored = Screen::restore(&host.save(), Config::default()).expect("restores");
 		assert_eq!(colors(&stored), colors(&Screen::new(20, 4)));
+	}
+
+	#[test]
+	fn a_public_copy_brings_only_what_public_copies_hold() {
+		let mut s = Screen::new(20, 4);
+		s.feed(b"\x1b]11;#102030\x07\x1b]1337;SetUserVar=key=dmFsdWU=\x07text");
+		s.feed(b"\x1b_Ga=T,f=32,s=1,v=1,q=2;AAAAAA==\x1b\\\x1b]2;half a title");
+		assert!(s.mid_sequence() && !s.graphics_images().is_empty() && !s.shell.user_vars.is_empty());
+		// Anything may be written where a public copy is expected.
+		for saved in [s.save_public(), s.save_live()] {
+			let copy = Screen::restore_public(&saved, Config::default()).expect("restores");
+			assert!(!copy.mid_sequence());
+			assert!(copy.graphics_images().is_empty());
+			assert!(copy.shell.user_vars.is_empty());
+			assert_eq!(copy.scrollback_text().trim_end(), "text");
+			assert_eq!(copy.palette().default_bg(), Rgb8::from_u32(0x10_20_30));
+		}
 	}
 
 	#[test]
@@ -1388,6 +1451,33 @@ mod tests {
 	}
 
 	#[test]
+	fn a_grid_of_more_cells_than_a_screen_may_have_is_corrupt() {
+		// Lines that are too long are cut, but not before they are read.
+		let long = Line::from_cells(vec![Cell::text('x', Style::DEFAULT, 0); MAX_CELLS / 4 + 1]);
+		let restore = |rows: u16| {
+			let mut message = pb::Screen::from(&Screen::new(8, rows));
+			message.grid = grid_code(std::iter::repeat_n(&long, rows.into()));
+			Screen::from_message(message, Config::default())
+		};
+		assert_eq!(restore(3).expect("cut").scrollback_text(), "xxxxxxxx\n".repeat(3));
+		assert_eq!(restore(4).err(), Some(Corrupt));
+	}
+
+	#[test]
+	fn a_cell_outside_the_block_it_describes_is_in_none() {
+		let mut s = Screen::new(8, 2);
+		s.feed(b"\x1b]66;s=2;a\x07");
+		let block = s.grid[0].cell(0).multicell().expect("a block");
+		for beyond in [block.offset(2, 0), block.offset(0, 2)] {
+			let mut forged = Screen::new(8, 2);
+			forged.grid[1].cells_mut()[0].set_multicell(Some(beyond));
+			let copy = round_trip(&forged);
+			assert_eq!(copy.grid[1].cell(0).multicell(), None);
+		}
+		assert_eq!(round_trip(&s).grid, s.grid);
+	}
+
+	#[test]
 	fn a_cursor_outside_the_grid_or_an_inverted_region_is_corrupt() {
 		let s = busy();
 		let message = pb::Screen::from(&s);
@@ -1401,6 +1491,10 @@ mod tests {
 		let mut tab = message;
 		tab.tabs.push(80);
 		assert_eq!(Screen::from_message(tab, Config::default()).err(), Some(Corrupt));
+		for (cols, rows) in [(0, 24), (80, 0), (70_000, 1), (65_535, 65_535)] {
+			let size = pb::Screen { cols, rows, ..pb::Screen::default() };
+			assert_eq!(Screen::from_message(size, Config::default()).err(), Some(Corrupt));
+		}
 	}
 
 	#[test]

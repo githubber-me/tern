@@ -482,6 +482,7 @@ impl Palette {
 	/// Changes what [`Palette::save`] says a program had changed, over this
 	/// palette's own theme.
 	pub(crate) fn restore(&mut self, saved: &pb::Colors) {
+		let dirty = self.dirty;
 		let mut changed = |records: &str| {
 			self.state = State::from_theme(&self.theme);
 			self.osc_color(records);
@@ -496,7 +497,7 @@ impl Palette {
 		self.state = changed(&saved.current);
 		self.depth = usize::try_from(saved.depth).map_or(stack.len(), |depth| depth.min(stack.len()));
 		self.stack = stack;
-		self.dirty = false;
+		self.dirty = dirty;
 	}
 
 	/// The OSC 21 records that change the theme's colors to `state`.

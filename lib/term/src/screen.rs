@@ -52,6 +52,7 @@ pub use self::{
 	export::{Capture, CaptureFormat},
 	history::CommandOutput,
 	marks::{MAX_MARK_GROUP, Marker, SearchSnapshot},
+	osc::command_line,
 	pack::Corrupt,
 	reports::ExtraCursor,
 	selection::SelectionMode,
@@ -994,8 +995,11 @@ impl Screen {
 	}
 
 	/// Whether the output fed so far stopped inside an escape sequence or a
-	/// character, so more of it must follow.
-	pub(crate) fn mid_sequence(&self) -> bool {
+	/// character, so more of it must follow. [`Screen::save_live`] keeps what
+	/// it can of one, for a mirror of [`crate::Tee`]'s output; a copy fed the
+	/// program's own output is taken between two.
+	#[must_use]
+	pub fn mid_sequence(&self) -> bool {
 		self.parser.mid_sequence()
 	}
 
