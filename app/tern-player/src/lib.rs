@@ -19,7 +19,7 @@
 //!
 //! await init({ module_or_path: "/player/tern_player_bg.wasm" });
 //! const player = await mount(canvas, header.cols, header.rows, dark);
-//! player.keyframe(snapshot);               // `k`: Screen::save() bytes
+//! player.keyframe(snapshot);               // `k`: Screen::save_public() bytes
 //! player.feed(new TextEncoder().encode(text), ms); // `o` (and `x` bytes)
 //! player.resize(cols, rows);               // `r`
 //! canvas.style.aspectRatio = `${player.width()} / ${player.height()}`;

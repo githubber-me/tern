@@ -34,9 +34,10 @@ const SHEET: Sheet = sheet!("tern-player.css", "../styles/player.css");
 /// scale, so the natural size moves a little with the zoom itself.
 const DRIFT: f32 = 0.03;
 
-/// The screen configuration a recorded pane replays with: TSP modeled.
+/// The screen configuration a recorded pane replays with: TSP modeled, no
+/// file of this machine read or deleted for an image that names one.
 fn config() -> Config {
-	Config { surfaces: true, ..Config::default() }
+	Config { surfaces: true, local_media: false, ..Config::default() }
 }
 
 /// What the page asked for, in order.
@@ -69,12 +70,12 @@ struct Shared {
 pub struct Handle(Rc<RefCell<Shared>>);
 
 impl Handle {
-	/// Replaces the screen with `snapshot` (`Screen::save`).
+	/// Replaces the screen with `snapshot` (`Screen::save_public`).
 	///
 	/// # Errors
 	/// The snapshot does not decode.
 	pub fn keyframe(&self, snapshot: &[u8]) -> Result<(), Corrupt> {
-		let screen = Screen::restore(snapshot, config())?;
+		let screen = Screen::restore_public(snapshot, config())?;
 		self.show(screen);
 		Ok(())
 	}
