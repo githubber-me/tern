@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
+
 ## 1.0.2
 
 ### Breaking Changes
