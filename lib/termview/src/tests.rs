@@ -1039,6 +1039,28 @@ fn a_grid_inside_a_text_box_selects_with_the_mouse() {
 	assert_eq!(term.borrow().screen().selection_text().as_deref(), Some("word"));
 }
 
+#[test]
+fn tab_passes_over_a_keyless_grid() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let before = doc.create(Tag::Button);
+	doc.append(body, before);
+	let mut grid = Grid::mount(&mut doc, body);
+	let after = doc.create(Tag::Button);
+	doc.append(body, after);
+	doc.update(0.0);
+	for (keyless, next) in [(false, grid.input()), (true, after), (false, grid.input())] {
+		grid.set_keyless(&mut doc, keyless);
+		doc.focus(before);
+		doc.tab_focus(true);
+		assert_eq!(doc.focused(), Some(next), "keyless: {keyless}");
+	}
+}
+
 /// What a test policy holds back from its program.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holds {
