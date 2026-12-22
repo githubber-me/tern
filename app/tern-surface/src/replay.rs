@@ -81,7 +81,8 @@ pub struct Look {
 	pub native_output:   bool,
 	/// The pane stands in a window among live ones: its surfaces raise no
 	/// toasts, load no pages and take no keyboard there
-	/// ([`View::mount_copy`]).
+	/// ([`View::mount_copy`]), and their timers go by the terminal's clock
+	/// ([`View::follow_clock`]), which its host keeps at the moment shown.
 	pub embedded:        bool,
 }
 
@@ -558,6 +559,9 @@ impl Views {
 			let Some(m) = self.mounted.iter_mut().find(|m| m.key == key) else {
 				continue;
 			};
+			if look.embedded {
+				m.view.follow_clock(ui.now, surfaces.clock());
+			}
 			let env = env(surfaces, look, cell, ui.now);
 			m.remark |= m.view.sync(ui, surface, &env);
 			// The live inline surface's composer floors the pane's dock.

@@ -1,6 +1,6 @@
 //! A pane replayed from a recording among a window's live ones
-//! ([`Pane`]): its program is long gone, and the window's keyboard is its
-//! viewer's.
+//! ([`Pane`]): its program is long gone, and the window's keyboard and its own
+//! time are its viewer's.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -137,4 +137,20 @@ fn a_replayed_program_leaves_the_keyboard_with_the_viewer() {
 		}
 	}
 	assert!(window.text(".sf-tape").contains('a'), "it shows all the same");
+}
+
+#[test]
+fn a_replayed_programs_timers_stand_while_it_is_paused() {
+	let mut window = Window::new(json!({"id": "dock", "k": "col", "c": [
+		{"id": "timer", "k": "elapsed", "p": {"age": 2_000, "format": "short"}},
+	]}));
+	let timer = |window: &Window| window.text("[role=timer]");
+	assert_eq!(timer(&window), "2.0s");
+	assert!(window.draw(1_000.0, 1_000), "it asks for the next tenth");
+	assert_eq!(timer(&window), "3.0s");
+	window.draw(500.0, 1_000);
+	assert!(!window.draw(60_000.0, 1_000), "paused, it asks for nothing");
+	assert_eq!(timer(&window), "3.0s");
+	window.draw(1_000.0, 5_000);
+	assert_eq!(timer(&window), "7.0s", "at four times the speed");
 }

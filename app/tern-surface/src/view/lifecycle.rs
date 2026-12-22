@@ -131,6 +131,14 @@ impl View {
 		self.st.borrow_mut().transcript.pacing.visible = on;
 	}
 
+	/// Has the running `elapsed` timers go by the program's own time, `ms` at
+	/// document time `now`, not by the document's: call before every
+	/// [`Self::sync`] of a program played back from a recording, which its
+	/// viewer pauses, speeds up and winds.
+	pub fn follow_clock(&mut self, now: f64, ms: u64) {
+		self.st.borrow_mut().clocks.timers.follow(now, ms);
+	}
+
 	/// The pane is switching to this chat. Present its existing messages
 	/// and dock together on the first frame, even on a fresh mount.
 	pub fn switch_chat(&mut self, ui: &mut stencil_ui::Document, surface: &Surface) {
